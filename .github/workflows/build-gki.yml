@@ -1,0 +1,65 @@
+name: Build Rodin GKI Kernel
+
+on:
+  workflow_dispatch:
+    inputs:
+      kernel_tag:
+        description: "Custom suffix for kernel version"
+        required: true
+        default: "-Balram-GKI-V1"
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Clean disk space & check resources
+        run: |
+          df -h
+          sudo rm -rf /usr/share/dotnet /usr/local/lib/android /opt/ghc /opt/hostedtoolcache/CodeQL || true
+          df -h
+
+      - name: Install required packages & repo tool
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y git-core python3 python3-pip curl unzip zip xz-utils lz4 zstd bc flex bison libssl-dev cpio rsync
+          mkdir -p ~/bin
+          curl https://storage.googleapis.com/git-repo-downloads/repo > ~/bin/repo
+          chmod a+rx ~/bin/repo
+          echo "$HOME/bin" >> $GITHUB_PATH
+
+      - name: Sync common-android15-6.6 kernel source
+        run: |
+          mkdir -p kernel_src && cd kernel_src
+          git config --global user.name "Balram Kumar"
+          git config --global user.email "balram@example.com"
+          repo init -u https://android.googlesource.com/kernel/manifest -b common-android15-6.6 --depth=1
+          repo sync -c --no-tags --no-clone-bundle -j$(nproc)
+
+      - name: Add custom tag and advance network/memory configs
+        run: |
+          cd kernel_src
+          TAG="${{ github.event.inputs.kernel_tag }}"
+          echo "CONFIG_LOCALVERSION=\"${TAG}\"" >> common/arch/arm64/configs/gki_defconfig
+          echo "CONFIG_LOCALVERSION_AUTO=n" >> common/arch/arm64/configs/gki_defconfig
+          echo "CONFIG_TCP_CONG_ADVANCED=y" >> common/arch/arm64/configs/gki_defconfig
+          echo "CONFIG_TCP_CONG_BBR=y" >> common/arch/arm64/configs/gki_defconfig
+          echo "CONFIG_DEFAULT_TCP_CONG=\"bbr\"" >> common/arch/arm64/configs/gki_defconfig
+          echo "CONFIG_NET_SCH_FQ_CODEL=y" >> common/arch/arm64/configs/gki_defconfig
+          echo "CONFIG_LRU_GEN=y" >> common/arch/arm64/configs/gki_defconfig
+          echo "CONFIG_LRU_GEN_ENABLED=y" >> common/arch/arm64/configs/gki_defconfig
+          git -C common diff arch/arm64/configs/gki_defconfig || true
+
+      - name: Build GKI Image with Kleaf
+        run: |
+          cd kernel_src
+          ./tools/bazel run //common:kernel_aarch64_dist -- --config=fast
+
+      - name: Upload built Image artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: rodin-gki-image
+          path: |
+            kernel_src/out/kernel_aarch64/dist/Image*
+            kernel_src/bazel-bin/common/kernel_aarch64_dist/Image*
+          if-no-files-found: warn
+          
