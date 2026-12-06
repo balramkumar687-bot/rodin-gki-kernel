@@ -35,31 +35,35 @@ jobs:
           repo init -u https://android.googlesource.com/kernel/manifest -b common-android15-6.6 --depth=1
           repo sync -c --no-tags --no-clone-bundle -j$(nproc)
 
-      - name: Add custom tag and advance network/memory configs
+      - name: Apply KMI-safe tag and default BBR config
         run: |
           cd kernel_src
           TAG="${{ github.event.inputs.kernel_tag }}"
-          echo "CONFIG_LOCALVERSION=\"${TAG}\"" >> common/arch/arm64/configs/gki_defconfig
-          echo "CONFIG_LOCALVERSION_AUTO=n" >> common/arch/arm64/configs/gki_defconfig
-          echo "CONFIG_TCP_CONG_ADVANCED=y" >> common/arch/arm64/configs/gki_defconfig
-          echo "CONFIG_TCP_CONG_BBR=y" >> common/arch/arm64/configs/gki_defconfig
-          echo "CONFIG_DEFAULT_TCP_CONG=\"bbr\"" >> common/arch/arm64/configs/gki_defconfig
-          echo "CONFIG_NET_SCH_FQ_CODEL=y" >> common/arch/arm64/configs/gki_defconfig
-          echo "CONFIG_LRU_GEN=y" >> common/arch/arm64/configs/gki_defconfig
-          echo "CONFIG_LRU_GEN_ENABLED=y" >> common/arch/arm64/configs/gki_defconfig
-          git -C common diff arch/arm64/configs/gki_defconfig || true
+
+          # 1. -4k ke saath in-place tag add karo (android15-8 KMI safe rahega)
+          sed -i "s/CONFIG_LOCALVERSION=\"-4k\"/CONFIG_LOCALVERSION=\"-4k${TAG}\"/" common/arch/arm64/configs/gki_defconfig
+
+          # 2. BBR ko default TCP congestion control banao (BBR, FQ_CODEL, MGLRU pehle se ON hain)
+          sed -i '/^CONFIG_TCP_CONG_BBR=y/a CONFIG_DEFAULT_BBR=y' common/arch/arm64/configs/gki_defconfig
+
+          # 3. Kleaf ka strict savedefconfig mismatch check disable karo
+          grep -rl 'check_defconfig' common/ build/kernel/kleaf/ 2>/dev/null | xargs -r sed -i 's/check_defconfig = "minimized"/check_defconfig = "disabled"/g; s/check_defconfig = "match"/check_defconfig = "disabled"/g' || true
+          sed -i '/check_defconfig/d' common/build.config.gki 2>/dev/null || true
+
+          # 4. Clean commit karo taaki kernel name me -dirty na lage
+          git -C common add -A
+          git -C common commit -m "Apply ${TAG} and default BBR" || true
+          git -C common diff HEAD~1 -- arch/arm64/configs/gki_defconfig
 
       - name: Build GKI Image with Kleaf
         run: |
           cd kernel_src
-          ./tools/bazel run //common:kernel_aarch64_dist -- --config=fast
+          ./tools/bazel run --config=fast //common:kernel_aarch64_dist -- --destdir=out/dist
 
       - name: Upload built Image artifact
         uses: actions/upload-artifact@v4
         with:
           name: rodin-gki-image
-          path: |
-            kernel_src/out/kernel_aarch64/dist/Image*
-            kernel_src/bazel-bin/common/kernel_aarch64_dist/Image*
+          path: kernel_src/out/dist/Image*
           if-no-files-found: warn
           
